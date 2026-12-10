@@ -3,8 +3,11 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"log"
@@ -14,8 +17,10 @@ import (
 )
 
 const (
-	model    = "deepseek-v4-flash"
-	endpoint = "https://sdai.suda.edu.cn/backend/api/chat/start"
+	model          = "deepseek-v4-flash"
+	endpoint       = "https://sdai.suda.edu.cn/backend/api/chat/start"
+	maxEventBytes  = 1024 * 1024
+	maxAnswerBytes = 8 * 1024 * 1024
 )
 
 type message struct {
@@ -23,10 +28,50 @@ type message struct {
 	Content string `json:"content"`
 }
 
+func (m *message) UnmarshalJSON(data []byte) error {
+	var input struct {
+		Role    string          `json:"role"`
+		Content json.RawMessage `json:"content"`
+	}
+	if err := json.Unmarshal(data, &input); err != nil {
+		return err
+	}
+	m.Role = input.Role
+	if len(input.Content) == 0 || string(input.Content) == "null" {
+		return errors.New("message content is required")
+	}
+	if input.Content[0] == '"' {
+		return json.Unmarshal(input.Content, &m.Content)
+	}
+	var parts []struct {
+		Type string  `json:"type"`
+		Text *string `json:"text"`
+	}
+	if err := json.Unmarshal(input.Content, &parts); err != nil || len(parts) == 0 {
+		return errors.New("message content must be text or an array of text parts")
+	}
+	var content strings.Builder
+	for _, part := range parts {
+		if part.Type != "text" || part.Text == nil {
+			return errors.New("only text message parts are supported")
+		}
+		content.WriteString(*part.Text)
+	}
+	m.Content = content.String()
+	return nil
+}
+
 type completionRequest struct {
-	Model    string    `json:"model"`
-	Messages []message `json:"messages"`
-	Stream   bool      `json:"stream"`
+	Model          string            `json:"model"`
+	Messages       []message         `json:"messages"`
+	Stream         bool              `json:"stream"`
+	N              int               `json:"n"`
+	Tools          []json.RawMessage `json:"tools"`
+	Functions      []json.RawMessage `json:"functions"`
+	Modalities     []string          `json:"modalities"`
+	ResponseFormat struct {
+		Type string `json:"type"`
+	} `json:"response_format"`
 }
 
 type upstreamRequest struct {
@@ -48,6 +93,8 @@ func apiError(w http.ResponseWriter, status int, message string) {
 	kind := "invalid_request_error"
 	if status == http.StatusUnauthorized || status == http.StatusForbidden {
 		kind = "authentication_error"
+	} else if status == http.StatusTooManyRequests {
+		kind = "rate_limit_error"
 	} else if status >= 500 {
 		kind = "server_error"
 	}
@@ -74,15 +121,20 @@ func chatContent(messages []message) (string, error) {
 
 func readEvents(reader io.Reader, emit func(string) error) error {
 	scanner := bufio.NewScanner(reader)
-	scanner.Buffer(make([]byte, 4096), 1024*1024)
+	scanner.Buffer(make([]byte, 4096), maxEventBytes)
 	event := ""
 	var data []string
+	var eventBytes, answerBytes int
 	for scanner.Scan() {
 		line := scanner.Text()
 		switch {
 		case strings.HasPrefix(line, "event:"):
 			event = strings.TrimPrefix(line[len("event:"):], " ")
 		case strings.HasPrefix(line, "data:"):
+			eventBytes += len(line)
+			if eventBytes > maxEventBytes {
+				return fmt.Errorf("upstream event too large")
+			}
 			data = append(data, strings.TrimPrefix(line[len("data:"):], " "))
 		case line == "":
 			payload := strings.Join(data, "\n")
@@ -111,13 +163,17 @@ func readEvents(reader io.Reader, emit func(string) error) error {
 				for _, choice := range chunk.Choices {
 					delta := choice.Delta
 					if delta.Content != "" && (delta.Type == "" || delta.Type == "text") {
+						answerBytes += len(delta.Content)
+						if answerBytes > maxAnswerBytes {
+							return fmt.Errorf("upstream answer too large")
+						}
 						if err := emit(delta.Content); err != nil {
 							return err
 						}
 					}
 				}
 			}
-			event, data = "", nil
+			event, data, eventBytes = "", nil, 0
 		}
 	}
 	if err := scanner.Err(); err != nil {
@@ -130,7 +186,7 @@ func newHandler(client *http.Client, upstream string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		method := ""
 		switch r.URL.Path {
-		case "/v1/models":
+		case "/healthz", "/v1/models":
 			method = http.MethodGet
 		case "/v1/chat/completions":
 			method = http.MethodPost
@@ -141,6 +197,10 @@ func newHandler(client *http.Client, upstream string) http.Handler {
 		if r.Method != method {
 			w.Header().Set("Allow", method)
 			apiError(w, http.StatusMethodNotAllowed, "method not allowed")
+			return
+		}
+		if r.URL.Path == "/healthz" {
+			writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 			return
 		}
 		auth := strings.Fields(r.Header.Get("Authorization"))
@@ -161,12 +221,32 @@ func newHandler(client *http.Client, upstream string) http.Handler {
 func complete(w http.ResponseWriter, r *http.Request, client *http.Client, upstream, token string) {
 	var request completionRequest
 	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024*1024))
-	if decoder.Decode(&request) != nil || decoder.Decode(new(any)) != io.EOF {
+	err := decoder.Decode(&request)
+	if err == nil {
+		if trailing := decoder.Decode(new(any)); trailing != io.EOF {
+			err = trailing
+			if err == nil {
+				err = errors.New("multiple JSON values")
+			}
+		}
+	}
+	if err != nil {
+		var limit *http.MaxBytesError
+		if errors.As(err, &limit) {
+			apiError(w, http.StatusRequestEntityTooLarge, "request exceeds 1 MiB")
+			return
+		}
 		apiError(w, http.StatusBadRequest, "invalid JSON request")
 		return
 	}
 	if request.Model != model {
 		apiError(w, http.StatusBadRequest, "unsupported model")
+		return
+	}
+	if request.N < 0 || request.N > 1 || len(request.Tools) != 0 || len(request.Functions) != 0 ||
+		(request.ResponseFormat.Type != "" && request.ResponseFormat.Type != "text") ||
+		(len(request.Modalities) != 0 && (len(request.Modalities) != 1 || request.Modalities[0] != "text")) {
+		apiError(w, http.StatusBadRequest, "only one plain text completion is supported")
 		return
 	}
 	content, err := chatContent(request.Messages)
@@ -197,6 +277,10 @@ func complete(w http.ResponseWriter, r *http.Request, client *http.Client, upstr
 	req.Header.Set("Accept", "text/event-stream")
 	resp, err := client.Do(req)
 	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			apiError(w, http.StatusGatewayTimeout, "SUDA request timed out")
+			return
+		}
 		apiError(w, http.StatusBadGateway, "could not reach SUDA")
 		return
 	}
@@ -206,7 +290,7 @@ func complete(w http.ResponseWriter, r *http.Request, client *http.Client, upstr
 		apiError(w, resp.StatusCode, "SUDA rejected the credential")
 		return
 	case http.StatusTooManyRequests:
-		apiError(w, resp.StatusCode, "SUDA rate limit reached")
+		rateLimitError(w, resp)
 		return
 	case http.StatusOK:
 	default:
@@ -224,7 +308,7 @@ func complete(w http.ResponseWriter, r *http.Request, client *http.Client, upstr
 				apiError(w, upstreamError.Code, "SUDA rejected the credential")
 				return
 			case http.StatusTooManyRequests:
-				apiError(w, upstreamError.Code, "SUDA rate limit reached")
+				rateLimitError(w, resp)
 				return
 			}
 		}
@@ -238,12 +322,13 @@ func complete(w http.ResponseWriter, r *http.Request, client *http.Client, upstr
 	}
 	var answer strings.Builder
 	if err := readEvents(resp.Body, func(text string) error {
-		if answer.Len()+len(text) > 8*1024*1024 {
-			return fmt.Errorf("response too large")
-		}
 		answer.WriteString(text)
 		return nil
 	}); err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			apiError(w, http.StatusGatewayTimeout, "SUDA request timed out")
+			return
+		}
 		apiError(w, http.StatusBadGateway, "invalid or incomplete SUDA event stream")
 		return
 	}
@@ -253,10 +338,18 @@ func complete(w http.ResponseWriter, r *http.Request, client *http.Client, upstr
 	})
 }
 
+func rateLimitError(w http.ResponseWriter, upstream *http.Response) {
+	if retryAfter := upstream.Header.Get("Retry-After"); retryAfter != "" {
+		w.Header().Set("Retry-After", retryAfter)
+	}
+	apiError(w, http.StatusTooManyRequests, "SUDA rate limit reached")
+}
+
 func streamCompletion(w http.ResponseWriter, body io.Reader, id string, created int64) {
 	controller := http.NewResponseController(w)
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("X-Accel-Buffering", "no")
 	send := func(value any) error {
 		data, err := json.Marshal(value)
 		if err != nil {
@@ -288,15 +381,25 @@ func streamCompletion(w http.ResponseWriter, body io.Reader, id string, created 
 	}
 }
 
-func main() {
-	client := &http.Client{
-		Timeout:       5 * time.Minute,
+func upstreamClient(timeout time.Duration) *http.Client {
+	return &http.Client{
+		Timeout:       timeout,
 		CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse },
 	}
+}
+
+func main() {
+	port := flag.Int("port", 8080, "local port on 127.0.0.1")
+	timeout := flag.Duration("upstream-timeout", 5*time.Minute, "overall timeout per upstream request")
+	flag.Parse()
+	if *port < 1 || *port > 65535 || *timeout <= 0 {
+		log.Fatal("port must be between 1 and 65535 and upstream timeout must be positive")
+	}
+	client := upstreamClient(*timeout)
 	server := &http.Server{
-		Addr: "127.0.0.1:8080", Handler: newHandler(client, endpoint),
+		Addr: fmt.Sprintf("127.0.0.1:%d", *port), Handler: newHandler(client, endpoint),
 		ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second,
-		IdleTimeout: 90 * time.Second,
+		IdleTimeout: 90 * time.Second, WriteTimeout: *timeout + 35*time.Second,
 	}
 	log.Printf("SUDA OpenAI gateway: http://%s/v1", server.Addr)
 	log.Fatal(server.ListenAndServe())

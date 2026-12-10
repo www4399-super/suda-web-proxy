@@ -68,3 +68,41 @@ func TestUpstreamUnauthorizedInHTTP200(t *testing.T) {
 		t.Fatalf("got %d %s", w.Code, w.Body.String())
 	}
 }
+
+func TestMessageContentParts(t *testing.T) {
+	var msg message
+	if err := json.Unmarshal([]byte(`{"role":"user","content":[{"type":"text","text":"你"},{"type":"text","text":"好"}]}`), &msg); err != nil || msg.Content != "你好" {
+		t.Fatalf("content=%q, err=%v", msg.Content, err)
+	}
+	if err := json.Unmarshal([]byte(`{"role":"user","content":[{"type":"image_url"}]}`), &msg); err == nil {
+		t.Fatal("accepted non-text input")
+	}
+}
+
+func TestUpstreamRateLimit(t *testing.T) {
+	client := &http.Client{Transport: testTransport(func(_ *http.Request) (*http.Response, error) {
+		return &http.Response{
+			StatusCode: 429,
+			Header:     http.Header{"Retry-After": {"10"}},
+			Body:       io.NopCloser(strings.NewReader("")),
+		}, nil
+	})}
+	input := `{"model":"deepseek-v4-flash","messages":[{"role":"user","content":"你好"}]}`
+	req := httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(input))
+	req.Header.Set("Authorization", "Bearer test-credential")
+	w := httptest.NewRecorder()
+	newHandler(client, endpoint).ServeHTTP(w, req)
+	if w.Code != 429 || w.Header().Get("Retry-After") != "10" || !strings.Contains(w.Body.String(), "rate_limit_error") {
+		t.Fatalf("got %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestTruncatedStream(t *testing.T) {
+	stream := "event: message\ndata: {\"choices\":[{\"delta\":{\"content\":\"部分回复\",\"type\":\"text\"}}]}\n\n"
+	w := httptest.NewRecorder()
+	streamCompletion(w, strings.NewReader(stream), "chatcmpl-test", 1)
+	body := w.Body.String()
+	if !strings.Contains(body, "部分回复") || !strings.Contains(body, "server_error") || strings.Contains(body, "[DONE]") {
+		t.Fatalf("unexpected output %s", body)
+	}
+}
