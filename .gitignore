@@ -1,0 +1,6 @@
+.suda/
+.env
+.env.*
+/suda-web-proxy
+*.test
+*.local.json

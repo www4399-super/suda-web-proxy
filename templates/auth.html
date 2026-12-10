@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>苏大 SD AI 反代授权</title>
+  <script src="/auth/ui.js" defer></script>
+</head>
+<body>
+  <main>
+    <h1>苏大 SD AI 反代授权</h1>
+    <p><a href="https://sdai.suda.edu.cn/backend/api/user/suda_sso" target="_blank" rel="noopener noreferrer">在苏大重新授权</a></p>
+    <form id="authorization" method="post" autocomplete="off">
+      <p><label>本地管理密钥 <input type="password" id="key" required></label></p>
+      <p><label>新苏大 Bearer 凭证 <input type="password" id="token" required></label></p>
+      <button type="submit">验证并更新凭证</button>
+    </form>
+    <p id="status" role="status"></p>
+  </main>
+</body>
+</html>

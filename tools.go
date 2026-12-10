@@ -5,8 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"regexp"
 	"strings"
+
+	"github.com/santhosh-tekuri/jsonschema/v5"
 )
 
 type functionTool struct {
@@ -15,6 +18,7 @@ type functionTool struct {
 		Name        string          `json:"name"`
 		Description string          `json:"description,omitempty"`
 		Parameters  json.RawMessage `json:"parameters,omitempty"`
+		Strict      *bool           `json:"strict,omitempty"`
 	} `json:"function"`
 }
 
@@ -29,6 +33,7 @@ type toolCall struct {
 
 type toolSelection struct {
 	names    map[string]bool
+	schemas  map[string]*jsonschema.Schema
 	required bool
 	parallel bool
 }
@@ -36,13 +41,20 @@ type toolSelection struct {
 var validToolName = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 
 func selectTools(request completionRequest) (toolSelection, error) {
-	selection := toolSelection{names: make(map[string]bool), parallel: request.ParallelTools == nil || *request.ParallelTools}
+	selection := toolSelection{names: make(map[string]bool), schemas: make(map[string]*jsonschema.Schema), parallel: request.ParallelTools == nil || *request.ParallelTools}
 	for _, tool := range request.Tools {
 		name := tool.Function.Name
 		if tool.Type != "function" || !validToolName.MatchString(name) || selection.names[name] {
 			return selection, errors.New("tools must have unique function names")
 		}
 		selection.names[name] = true
+		if tool.Function.Strict != nil && *tool.Function.Strict {
+			schema, err := compileToolSchema(tool.Function.Parameters)
+			if err != nil {
+				return selection, fmt.Errorf("invalid strict JSON schema for %s", name)
+			}
+			selection.schemas[name] = schema
+		}
 	}
 	switch string(request.ToolChoice) {
 	case "", "null", `"auto"`:
@@ -63,6 +75,18 @@ func selectTools(request completionRequest) (toolSelection, error) {
 		return selection, errors.New("tool_choice requires at least one function")
 	}
 	return selection, nil
+}
+
+func compileToolSchema(params json.RawMessage) (*jsonschema.Schema, error) {
+	const resource = "https://schema.invalid/tool.json"
+	c := jsonschema.NewCompiler()
+	c.LoadURL = func(string) (io.ReadCloser, error) {
+		return nil, errors.New("external schema references are disabled")
+	}
+	if err := c.AddResource(resource, bytes.NewReader(params)); err != nil {
+		return nil, err
+	}
+	return c.Compile(resource)
 }
 
 func (s toolSelection) prompt(request completionRequest) (string, error) {
@@ -125,6 +149,14 @@ func (s toolSelection) parse(text, id string) (string, []toolCall, error) {
 	for i, proposed := range reply.Calls {
 		if !s.names[proposed.Name] || len(proposed.Arguments) == 0 || proposed.Arguments[0] != '{' {
 			return "", nil, errors.New("upstream returned an unknown tool or non-object arguments")
+		}
+		if schema := s.schemas[proposed.Name]; schema != nil {
+			var value map[string]any
+			decoder := json.NewDecoder(bytes.NewReader(proposed.Arguments))
+			decoder.UseNumber()
+			if decoder.Decode(&value) != nil || schema.Validate(value) != nil {
+				return "", nil, errors.New("upstream returned arguments that did not match the strict tool schema")
+			}
 		}
 		var arguments bytes.Buffer
 		if err := json.Compact(&arguments, proposed.Arguments); err != nil {

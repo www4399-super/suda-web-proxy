@@ -74,3 +74,35 @@ func TestToolResponseRejectsInvalidCalls(t *testing.T) {
 		}
 	}
 }
+
+func TestStrictToolSchema(t *testing.T) {
+	var input completionRequest
+	const body = `{"tools":[{"type":"function","function":{
+		"name":"read","strict":true,"parameters":{"type":"object","properties":{"path":{"type":"string"}},"required":["path"],"additionalProperties":false}
+	}}]}`
+	if err := json.Unmarshal([]byte(body), &input); err != nil {
+		t.Fatal(err)
+	}
+	tools, err := selectTools(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		args   string
+		accept bool
+	}{
+		{`{"path":"sample.txt"}`, true},
+		{`{}`, false},
+		{`{"path":123}`, false},
+		{`{"path":"sample.txt","other":true}`, false},
+	} {
+		reply := `{"type":"tool_calls","calls":[{"name":"read","arguments":` + tc.args + `}]}`
+		if _, _, err := tools.parse(reply, "test"); (err == nil) != tc.accept {
+			t.Fatalf("args %s: %v", tc.args, err)
+		}
+	}
+	input.Tools[0].Function.Parameters = json.RawMessage(`{"$ref":"file:///untrusted"}`)
+	if _, err := selectTools(input); err == nil {
+		t.Fatal("accepted an external schema reference")
+	}
+}

@@ -5,7 +5,7 @@
       "name": "SD AI",
       "npm": "@ai-sdk/openai-compatible",
       "env": ["SUDA_API_KEY"],
-      "options": {"baseURL": "http://127.0.0.1:8081/v1"},
+      "options": {"baseURL": "http://127.0.0.1:8080/v1"},
       "models": {
         "deepseek-v4-flash": {"name": "DeepSeek V4 Flash", "tool_call": true}
       }

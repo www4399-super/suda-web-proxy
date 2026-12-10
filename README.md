@@ -1,108 +1,119 @@
-# 苏大 SD AI OpenAI 兼容代理
+# 苏大 SD AI OpenAI 兼容反代
 
-将苏州大学 SD AI 文本聊天里的 `deepseek-v4-flash`（`model_id=10`）接入支持 OpenAI 自定义服务的客户端。每位用户用自己的学号完成校方登录，并使用自己的苏大凭证。服务默认只监听本机。
-
-## 功能与模型
-
-| 接口 | 功能 |
-| --- | --- |
-| `GET /v1/models` | 列出 `deepseek-v4-flash`。列表由代理提供，校方在聊天请求时检查凭证。 |
-| `POST /v1/chat/completions` | 文本对话。使用 `stream: true` 返回 SSE，省略该字段时一次性返回文本。 |
-
-客户端提供的多轮文本历史会编码到一条上游输入中，每次请求生成新的 UUID。消息内容支持字符串和 OpenAI 文本片段数组。客户端采样参数由上游默认设置决定。支持 OpenAI 函数工具调用。文件上传、多模态、结构化输出、原生会话续接和令牌用量统计尚未实现。
-
-## 获取凭证
-
-1. 打开 [苏大 SD AI 文本对话](https://sdai.suda.edu.cn/chat?modelId=10)，用自己的学号在校方页面完成登录。
-2. 打开浏览器开发者工具的「网络」面板，发送一条测试消息。在 `POST /backend/api/chat/start` 的请求头里找到 `Authorization`。
-3. 在本机客户端的 API Key 栏填入 `Bearer ` 之后的值。凭证过期后，在校方网页重新登录并更新客户端配置。
-
-代理按请求转发凭证，不保存学号、密码、验证码或凭证，也不执行校方登录和凭证续期。请勿把凭证写入源码、提交到 Git，或粘贴到工单和聊天里。
+将苏州大学 SD AI 的 `deepseek-v4-flash`（网页模型 ID 10）接入兼容 OpenAI 的 Agent 和 SDK。支持 Chat Completions 和 Responses 的文本、流式输出、多轮对话与函数工具调用。代理监听本机，校方登录在苏大网页完成。
 
 ## 快速开始
 
-需要 Go 1.20 或更新版本。在仓库根目录运行：
+需要 Go 1.20 或更新版本。从仓库根目录启动：
 
-```sh
-go run .
+```bash
+go run . -managed-state .suda/auth.json
 ```
 
-如果 8080 已被占用，可运行 `go run . -port 8081`，并同步修改客户端的 Base URL。上游请求默认最多运行 5 分钟，可用 `-upstream-timeout 90s` 调整。访问 `GET /healthz` 可检查进程是否在线。
+在仓库根目录另开一个终端，查看本机生成的两把密钥：
 
-在支持 OpenAI 自定义服务的客户端设置：
+```bash
+go run . -managed-state .suda/auth.json -show-keys
+```
+
+1. 打开 [本机授权页](http://127.0.0.1:8080/auth)，点击「在苏大重新授权」。首次使用时在苏大页面用自己的学号登录。
+2. 在苏大聊天页的浏览器开发者工具里打开「网络」，发送一条测试消息。找到 `POST /backend/api/chat/start`，从请求头的 `Authorization` 取出 `Bearer ` 后的值。
+3. 将新凭证和终端里的 **Management Key** 填入本机授权页。校方验证成功后，本机代理完成绑定。
+4. 在 Agent 中填写以下配置。
 
 | 设置 | 值 |
 | --- | --- |
 | Base URL | `http://127.0.0.1:8080/v1` |
-| API Key | 自己有效的苏大 Bearer 凭证，省略前缀 |
+| API Key | 终端里的 **Agent API Key** |
 | 模型 | `deepseek-v4-flash` |
+| 协议 | Chat Completions 或 Responses |
 
-### 用 curl 验证
+成员凭证和本机密钥都保存在权限为 `0600` 的本机状态文件中。每个托管状态文件绑定一个苏大账号，一个运行实例使用一个状态文件。需要另一个账号时，用单独的 `-managed-state` 路径和端口。默认端口为 8080，可使用 `-port 8081`，并同步调整客户端地址。上游请求超时可用 `-upstream-timeout 90s` 调整。
 
-在 Bash 中输入凭证时不会回显。下面的命令将授权头从标准输入交给 curl。
+使用 `go run .` 可以沿用 Bearer 透传模式，API Key 直接填写调用者自己的苏大凭证。各调用者的 Responses 历史按请求密钥隔离。
+
+## 重新授权
+
+托管模式下，收到 `401` 和 `suda_reauth_required` 时，回到本机授权页重新授权并导入新凭证，Agent 继续使用原 API Key。浏览器还有苏大有效登录会话时，校方页面可能直接回跳。是否需要重新输入学号由苏大登录状态决定。
+
+Chrome 或 Edge 用户可在扩展管理页启用开发者模式，选择「加载已解压的扩展程序」，加载 [browser-extension](browser-extension)。在扩展中填入本机代理地址和 **Management Key**，配对后点「重新授权」。成功回跳会尝试自动更新本机凭证；若校方回跳格式变化，可用本机页面手动导入。
+
+更换凭证前，代理通过苏大的账号信息接口验证凭证并校对已绑定账号。更换失败时保留原凭证。如果某个聊天请求遭遇 401，同时另一个请求已完成凭证更新，代理在发送任何聊天内容前最多重试一次。代理新增的本机请求使用授权头或 POST 请求体传递凭证。
+
+## 支持的接口
+
+| 接口 | 支持内容 |
+| --- | --- |
+| `GET /healthz` | 本机进程存活，不消耗模型配额 |
+| `GET /v1/models` | 列出 `deepseek-v4-flash` |
+| `GET /v1/models/{id}` | 返回已知模型详情 |
+| `POST /v1/chat/completions` | 文本、消息历史、SSE、函数调用和工具结果 |
+| `POST /v1/responses` | 文本、自定义函数、SSE、`previous_response_id` 短期续聊 |
+| `GET /auth` | 仅托管模式启用的本机授权页 |
+
+- **Chat Completions** 接收 `model`、`messages`、`stream`、`tools`、`tool_choice`、`parallel_tool_calls`。消息支持字符串和文本片段数组。多轮对话由客户端发送完整的历史。默认生成一条回复。
+- **Responses** 接收 `model`、`input`、`instructions`、`stream`、`tools`、`tool_choice`、`parallel_tool_calls`、`previous_response_id`、`store`。输入可为文本，或由文本消息、`function_call` 和 `function_call_output` 构成的数组。顶层 `instructions` 只用于当次请求。默认保留短期历史，单条最多 1 MiB，整个进程最多 64 条，有效期 30 分钟；重启会清空。可用 `store: false`，由客户端携带完整历史。
+- **工具调用** 由 Agent 执行。代理基于苏大文本输出生成 OpenAI 结构化调用，严格工具的参数会经过本地 JSON Schema 校验。带工具的上游回复会缓冲后再解析，即使客户端开启 SSE，首包也可能较慢。读到的文件内容及命令输出可能作为工具结果发送到苏大。
+- **能力范围** 目前提供纯文本和自定义函数。可靠的 token 用量未知，返回 `null` 或省略计数。采样参数和输出长度由上游决定。图像、音频、嵌入、服务器内置工具、后台任务和结构化文本输出暂不支持。
+
+### curl
+
+在 Bash 中输入 Agent API Key。透传模式则输入自己的苏大 Bearer 凭证。
 
 ```bash
-read -r -s -p '苏大 Bearer 凭证: ' suda_key
+read -rs -p 'API Key: ' suda_key
 printf '\n'
 printf 'Authorization: Bearer %s\n' "$suda_key" |
-  curl --no-buffer --header @- \
+  curl -sS --fail-with-body --no-buffer --header @- \
     --header 'Content-Type: application/json' \
     --data '{"model":"deepseek-v4-flash","messages":[{"role":"user","content":"你好"}],"stream":true}' \
     http://127.0.0.1:8080/v1/chat/completions
 unset suda_key
 ```
 
-成功时会看到包含 `choices[].delta.content` 的 SSE 数据块，最后一帧是 `data: [DONE]`。将 `stream` 改为 `false` 可验证普通 JSON 响应。
+Chat Completions 流式响应以 `data: [DONE]` 结束。Responses 则使用 `response.output_text.delta`、`response.completed` 等带类型的事件。
 
-## 接入 OpenCode
+### OpenAI Python SDK
 
-已用 OpenCode 1.18.29 联调真实上游，验证了流式文本、同一会话续聊，以及 `read → write → bash` 工具链。测试读取固定内容、核对写入文件与输入文件完全一致，并检查命令输出。[示例配置](opencode.example.json)使用 OpenCode 1.x 格式，包含文本代理 `suda-chat` 和工具代理 `suda-tools`。
+安装 `openai`，在当前 shell 设置 `SUDA_API_KEY`，然后运行：
 
-在仓库目录启动代理：
+```python
+import os
+from openai import OpenAI
 
-```bash
-go run . -port 8081
+client = OpenAI(base_url="http://127.0.0.1:8080/v1", api_key=os.environ["SUDA_API_KEY"])
+result = client.responses.create(model="deepseek-v4-flash", input="你好", store=False)
+print(result.output_text)
 ```
 
-另开一个 Bash 终端，进入仓库目录后运行：
+### OpenCode
+
+[示例配置](opencode.example.json)使用 OpenCode 1.x 的自定义 Provider。选择 `suda-tools` 可以读写文件和执行命令，写入和命令默认由 OpenCode 请求确认。选择 `suda-chat` 可只用文本聊天。
 
 ```bash
-read -rs -p '苏大 Bearer 凭证（省略前缀）: ' suda_key
+read -rs -p 'API Key: ' suda_key
 printf '\n'
 OPENCODE_CONFIG="$PWD/opencode.example.json" SUDA_API_KEY="$suda_key" \
-  opencode run --pure --agent suda-chat -m suda/deepseek-v4-flash '请只回复：接入成功'
-unset suda_key
-```
-
-使用工具时，在你的项目目录启动 OpenCode。把下面的配置路径换成示例文件的绝对路径。示例允许读取项目文件，写入文件和运行命令时由 OpenCode 请求确认。
-
-```bash
-read -rs -p '苏大 Bearer 凭证（省略前缀）: ' suda_key
-printf '\n'
-OPENCODE_CONFIG="/路径/suda-web-proxy/opencode.example.json" SUDA_API_KEY="$suda_key" \
   opencode --pure --agent suda-tools -m suda/deepseek-v4-flash
 unset suda_key
 ```
 
-### 工具调用协议
-
-苏大网页接口的联调响应只观察到了文本增量。代理把 OpenAI 工具定义和对话历史编码进上游请求，从完整回复中识别结构化调用，核对调用名和参数对象，再返回 OpenAI `tool_calls`。OpenCode 在本机执行，并在下一轮带上工具结果。读到的文件内容和命令输出可能随工具结果发给苏大上游。
-
-带工具的请求会先缓冲上游回复，等解析完成再输出 SSE。工具调用依赖模型遵守输出格式，首包通常比纯文本流慢。自动模式下普通文本照常返回，必选工具模式下缺失或无效的调用会报错。
-
 ## 测试与排错
 
-- `go test ./...` 默认运行离线测试，覆盖请求字段、鉴权、限流、流式和非流式转换、工具结果续接、无效工具拒绝，以及流意外中断。
-- HTTP 401 或 403 表示凭证缺失或校方拒绝访问。请检查凭证是否过期，以及客户端是否重复添加了 `Bearer` 前缀。
-- HTTP 429 表示上游限流，代理会转发上游提供的 `Retry-After`。HTTP 502 表示上游连接或响应异常，HTTP 504 表示上游请求超时。流开始后若发生错误，代理发送错误事件并关闭流。
-- 已用有效凭证验证真实上游的流式与非流式返回，并用无效测试凭证验证 HTTP 401。
+```bash
+go test -race ./...
+go vet ./...
+node --test browser-extension/background.test.cjs
+```
 
-### 复测真实上游
-
-联调测试会向校方发送两条简短消息，分别检查流式和非流式响应。两次请求均使用你的账号配额。凭证只在当前命令的环境中提供。
+- `401 suda_reauth_required` 表示托管账号需要重新授权。普通 401 也可能是客户端填错本机 API Key。
+- `409 suda_account_mismatch` 表示导入的凭证属于另一个苏大账号。
+- `429` 表示苏大限流，代理转发存在的 `Retry-After`。 `502` 表示上游连接或响应异常，`504` 表示上游超时。
+- `response_not_found` 表示历史过期、不属于当前凭证、未保存或已被清理。用完整历史重新发起请求。
+- 可选真实上游测试使用调用者自己的苏大凭证。值只需传给当前测试进程，测试会发送两条短消息。
 
 ```bash
-read -r -s -p '苏大 Bearer 凭证: ' suda_key
+read -rs -p '苏大 Bearer 凭证: ' suda_key
 printf '\n'
 SUDA_LIVE_TOKEN="$suda_key" go test -run '^TestLiveCompletion$' -count=1 -v
 unset suda_key
@@ -110,12 +121,13 @@ unset suda_key
 
 ## 项目结构
 
-| 文件 | 内容 |
+| 模块 | 职责 |
 | --- | --- |
-| `main.go` | HTTP 路由、上游请求及 SSE 转换 |
-| `tools.go` | 工具定义、调用选择以及模型回复解析 |
-| `main_test.go`、`tools_test.go` | 使用模拟上游验证转发和协议转换 |
-| `live_test.go` | 可选的真实上游联调测试 |
-| `go.mod` | Go 模块和最低版本 |
+| `main.go`、`config.go`、`routes.go` | 启动、配置和 HTTP 路由 |
+| `auth.go`、`templates/`、`browser-extension/` | 本机授权、凭证替换和浏览器回跳 |
+| `upstream.go` | 校方账号验证、聊天请求和 SSE 读取 |
+| `adapter.go`、`tools.go` | 对话输入、工具选择和结构化工具调用 |
+| `chat.go`、`responses.go`、`response_store.go` | 两套 API 的响应序列化、SSE 和短期历史 |
+| `*_test.go`、`.github/workflows/` | 回归测试与 GitHub CI |
 
-项目结构参考 [fanzha-ai-proxy](https://github.com/Ghostdehole/fanzha-ai-proxy) 和 [USTChat Cli](https://github.com/USTC-XeF2/ustchat)。工具适配参考 [llama.cpp 通用工具调用文档](https://github.com/ggml-org/llama.cpp/blob/master/docs/function-calling.md)。
+项目结构参考 [fanzha-ai-proxy](https://github.com/Ghostdehole/fanzha-ai-proxy) 与 [USTChat Cli](https://github.com/USTC-XeF2/ustchat)，工具协议适配参考 [llama.cpp 通用工具调用](https://github.com/ggml-org/llama.cpp/blob/master/docs/function-calling.md)。

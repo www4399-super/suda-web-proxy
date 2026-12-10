@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <title>苏大 SD AI 反代授权</title>
+  <script src="popup.js" defer></script>
+</head>
+<body>
+  <h1>苏大授权</h1>
+  <form id="pair" autocomplete="off">
+    <p><label>本机代理 <input id="local" value="http://127.0.0.1:8080" required></label></p>
+    <p><label>管理密钥 <input type="password" id="key" required></label></p>
+    <button>配对</button>
+  </form>
+  <p><button id="renew" disabled>重新授权</button></p>
+  <p id="status" role="status"></p>
+</body>
+</html>
