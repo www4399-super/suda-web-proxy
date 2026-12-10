@@ -1,19 +1,52 @@
 package main
 
 import (
+	"encoding/json"
+	"io"
+	"net/http"
 	"net/http/httptest"
-	"net/url"
+	"strings"
 	"testing"
 )
 
-func TestHomeRedirect(t *testing.T) {
-	upstream, err := url.Parse(upstreamURL)
-	if err != nil {
-		t.Fatal(err)
+type testTransport func(*http.Request) (*http.Response, error)
+
+func (f testTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestCompletion(t *testing.T) {
+	client := &http.Client{Transport: testTransport(func(r *http.Request) (*http.Response, error) {
+		var payload upstreamRequest
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			t.Fatal(err)
+		}
+		if r.Method != "POST" || r.URL.String() != endpoint ||
+			r.Header.Get("Authorization") != "Bearer test-credential" ||
+			payload.ModelID != 10 || payload.Content != "你好" ||
+			payload.UUID == "" || payload.FromUUID != "" || payload.KnowledgeBases == nil {
+			t.Fatal("unexpected upstream request")
+		}
+		body := "event: message\ndata: {\"choices\":[{\"delta\":{\"content\":\"你好\",\"type\":\"text\"}}]}\n\n" +
+			"event: finish\ndata: {}\n\nevent: flag\ndata: DONE\n\n"
+		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(body))}, nil
+	})}
+	for _, stream := range []string{"true", "false"} {
+		input := `{"model":"deepseek-v4-flash","messages":[{"role":"user","content":"你好"}],"stream":` + stream + "}"
+		req := httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(input))
+		req.Header.Set("Authorization", "Bearer test-credential")
+		w := httptest.NewRecorder()
+		newHandler(client, endpoint).ServeHTTP(w, req)
+		body := w.Body.String()
+		if w.Code != 200 || !strings.Contains(body, `"content":"你好"`) ||
+			(strings.Contains(body, "data: [DONE]") != (stream == "true")) {
+			t.Fatalf("stream=%s: %d %s", stream, w.Code, body)
+		}
 	}
-	recorder := httptest.NewRecorder()
-	newHandler(upstream).ServeHTTP(recorder, httptest.NewRequest("GET", "/", nil))
-	if recorder.Code != 302 || recorder.Header().Get("Location") != "/chat?modelId=10" {
-		t.Fatalf("unexpected redirect: %d %s", recorder.Code, recorder.Header().Get("Location"))
+}
+
+func TestMissingCredential(t *testing.T) {
+	w := httptest.NewRecorder()
+	newHandler(nil, endpoint).ServeHTTP(w, httptest.NewRequest("GET", "/v1/models", nil))
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("got %d", w.Code)
 	}
 }
