@@ -7,7 +7,7 @@
       "env": ["SUDA_API_KEY"],
       "options": {"baseURL": "http://127.0.0.1:8081/v1"},
       "models": {
-        "deepseek-v4-flash": {"name": "DeepSeek V4 Flash", "tool_call": false}
+        "deepseek-v4-flash": {"name": "DeepSeek V4 Flash", "tool_call": true}
       }
     }
   },
@@ -21,6 +21,21 @@
       "prompt": "You are a text-only assistant.",
       "model": "suda/deepseek-v4-flash",
       "permission": {"*": "deny"}
+    },
+    "suda-tools": {
+      "mode": "primary",
+      "prompt": "You are a coding assistant. Use tools for authorized project file and shell operations, and check their results.",
+      "model": "suda/deepseek-v4-flash",
+      "permission": {
+        "*": "deny",
+        "external_directory": "deny",
+        "read": "allow",
+        "glob": "allow",
+        "grep": "allow",
+        "edit": "ask",
+        "write": "ask",
+        "bash": "ask"
+      }
     },
     "title": {"disable": true},
     "summary": {"disable": true}

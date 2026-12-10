@@ -9,7 +9,7 @@
 | `GET /v1/models` | 列出 `deepseek-v4-flash`。列表由代理提供，校方在聊天请求时检查凭证。 |
 | `POST /v1/chat/completions` | 文本对话。使用 `stream: true` 返回 SSE，省略该字段时一次性返回文本。 |
 
-客户端提供的多轮文本历史会编码到一条上游输入中，每次请求生成新的 UUID。消息内容支持字符串和 OpenAI 文本片段数组。客户端采样参数由上游默认设置决定。文件、工具调用、结构化输出、原生会话续接和令牌用量统计尚未实现。
+客户端提供的多轮文本历史会编码到一条上游输入中，每次请求生成新的 UUID。消息内容支持字符串和 OpenAI 文本片段数组。客户端采样参数由上游默认设置决定。支持 OpenAI 函数工具调用。文件上传、多模态、结构化输出、原生会话续接和令牌用量统计尚未实现。
 
 ## 获取凭证
 
@@ -56,7 +56,7 @@ unset suda_key
 
 ## 接入 OpenCode
 
-已用 OpenCode 1.18.29 验证真实上游的流式文本回复和同一会话内的续聊。[示例配置](opencode.example.json)按 OpenCode 1.x 格式设置自定义模型和专用文本代理 `suda-chat`。该代理禁用工具调用，适用于文本问答。
+已用 OpenCode 1.18.29 联调真实上游，验证了流式文本、同一会话续聊，以及 `read → write → bash` 工具链。测试读取固定内容、核对写入文件与输入文件完全一致，并检查命令输出。[示例配置](opencode.example.json)使用 OpenCode 1.x 格式，包含文本代理 `suda-chat` 和工具代理 `suda-tools`。
 
 在仓库目录启动代理：
 
@@ -74,9 +74,25 @@ OPENCODE_CONFIG="$PWD/opencode.example.json" SUDA_API_KEY="$suda_key" \
 unset suda_key
 ```
 
+使用工具时，在你的项目目录启动 OpenCode。把下面的配置路径换成示例文件的绝对路径。示例允许读取项目文件，写入文件和运行命令时由 OpenCode 请求确认。
+
+```bash
+read -rs -p '苏大 Bearer 凭证（省略前缀）: ' suda_key
+printf '\n'
+OPENCODE_CONFIG="/路径/suda-web-proxy/opencode.example.json" SUDA_API_KEY="$suda_key" \
+  opencode --pure --agent suda-tools -m suda/deepseek-v4-flash
+unset suda_key
+```
+
+### 工具调用协议
+
+苏大网页接口的联调响应只观察到了文本增量。代理把 OpenAI 工具定义和对话历史编码进上游请求，从完整回复中识别结构化调用，核对调用名和参数对象，再返回 OpenAI `tool_calls`。OpenCode 在本机执行，并在下一轮带上工具结果。读到的文件内容和命令输出可能随工具结果发给苏大上游。
+
+带工具的请求会先缓冲上游回复，等解析完成再输出 SSE。工具调用依赖模型遵守输出格式，首包通常比纯文本流慢。自动模式下普通文本照常返回，必选工具模式下缺失或无效的调用会报错。
+
 ## 测试与排错
 
-- `go test ./...` 默认运行离线测试，覆盖请求字段、鉴权、限流、流式和非流式转换，以及流意外中断。
+- `go test ./...` 默认运行离线测试，覆盖请求字段、鉴权、限流、流式和非流式转换、工具结果续接、无效工具拒绝，以及流意外中断。
 - HTTP 401 或 403 表示凭证缺失或校方拒绝访问。请检查凭证是否过期，以及客户端是否重复添加了 `Bearer` 前缀。
 - HTTP 429 表示上游限流，代理会转发上游提供的 `Retry-After`。HTTP 502 表示上游连接或响应异常，HTTP 504 表示上游请求超时。流开始后若发生错误，代理发送错误事件并关闭流。
 - 已用有效凭证验证真实上游的流式与非流式返回，并用无效测试凭证验证 HTTP 401。
@@ -97,8 +113,9 @@ unset suda_key
 | 文件 | 内容 |
 | --- | --- |
 | `main.go` | HTTP 路由、上游请求及 SSE 转换 |
-| `main_test.go` | 使用模拟上游验证转发和协议转换 |
+| `tools.go` | 工具定义、调用选择以及模型回复解析 |
+| `main_test.go`、`tools_test.go` | 使用模拟上游验证转发和协议转换 |
 | `live_test.go` | 可选的真实上游联调测试 |
 | `go.mod` | Go 模块和最低版本 |
 
-README 结构参考 [fanzha-ai-proxy](https://github.com/Ghostdehole/fanzha-ai-proxy)。
+项目结构参考 [fanzha-ai-proxy](https://github.com/Ghostdehole/fanzha-ai-proxy) 和 [USTChat Cli](https://github.com/USTC-XeF2/ustchat)。工具适配参考 [llama.cpp 通用工具调用文档](https://github.com/ggml-org/llama.cpp/blob/master/docs/function-calling.md)。

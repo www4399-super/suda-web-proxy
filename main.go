@@ -24,20 +24,27 @@ const (
 )
 
 type message struct {
-	Role    string `json:"role"`
-	Content string `json:"content"`
+	Role       string     `json:"role"`
+	Content    string     `json:"content"`
+	ToolCalls  []toolCall `json:"tool_calls,omitempty"`
+	ToolCallID string     `json:"tool_call_id,omitempty"`
 }
 
 func (m *message) UnmarshalJSON(data []byte) error {
 	var input struct {
-		Role    string          `json:"role"`
-		Content json.RawMessage `json:"content"`
+		Role       string          `json:"role"`
+		Content    json.RawMessage `json:"content"`
+		ToolCalls  []toolCall      `json:"tool_calls"`
+		ToolCallID string          `json:"tool_call_id"`
 	}
 	if err := json.Unmarshal(data, &input); err != nil {
 		return err
 	}
-	m.Role = input.Role
+	*m = message{Role: input.Role, ToolCalls: input.ToolCalls, ToolCallID: input.ToolCallID}
 	if len(input.Content) == 0 || string(input.Content) == "null" {
+		if input.Role == "assistant" && len(input.ToolCalls) != 0 {
+			return nil
+		}
 		return errors.New("message content is required")
 	}
 	if input.Content[0] == '"' {
@@ -66,7 +73,9 @@ type completionRequest struct {
 	Messages       []message         `json:"messages"`
 	Stream         bool              `json:"stream"`
 	N              int               `json:"n"`
-	Tools          []json.RawMessage `json:"tools"`
+	Tools          []functionTool    `json:"tools"`
+	ToolChoice     json.RawMessage   `json:"tool_choice"`
+	ParallelTools  *bool             `json:"parallel_tool_calls"`
 	Functions      []json.RawMessage `json:"functions"`
 	Modalities     []string          `json:"modalities"`
 	ResponseFormat struct {
@@ -102,21 +111,33 @@ func apiError(w http.ResponseWriter, status int, message string) {
 }
 
 func chatContent(messages []message) (string, error) {
-	if len(messages) == 0 || messages[len(messages)-1].Role != "user" || strings.TrimSpace(messages[len(messages)-1].Content) == "" {
-		return "", fmt.Errorf("messages must end with a non-empty user message")
-	}
 	if len(messages) == 1 {
 		return messages[0].Content, nil
+	}
+	history, err := json.Marshal(messages)
+	return "以下是按时间排序的对话记录。请结合上下文继续对话。\n" + string(history), err
+}
+
+func validateMessages(messages []message) error {
+	if len(messages) == 0 {
+		return errors.New("messages must not be empty")
+	}
+	last := messages[len(messages)-1]
+	if last.Role != "tool" && (last.Role != "user" || strings.TrimSpace(last.Content) == "") {
+		return errors.New("messages must end with a user message or tool result")
 	}
 	for _, msg := range messages {
 		switch msg.Role {
 		case "system", "developer", "user", "assistant":
+		case "tool":
+			if msg.ToolCallID == "" {
+				return errors.New("tool result must include tool_call_id")
+			}
 		default:
-			return "", fmt.Errorf("unsupported message role")
+			return errors.New("unsupported message role")
 		}
 	}
-	history, err := json.Marshal(messages)
-	return "以下是按时间排序的对话记录。请结合上下文回答最后一条用户消息。\n" + string(history), err
+	return nil
 }
 
 func readEvents(reader io.Reader, emit func(string) error) error {
@@ -243,13 +264,22 @@ func complete(w http.ResponseWriter, r *http.Request, client *http.Client, upstr
 		apiError(w, http.StatusBadRequest, "unsupported model")
 		return
 	}
-	if request.N < 0 || request.N > 1 || len(request.Tools) != 0 || len(request.Functions) != 0 ||
+	if request.N < 0 || request.N > 1 || len(request.Functions) != 0 ||
 		(request.ResponseFormat.Type != "" && request.ResponseFormat.Type != "text") ||
 		(len(request.Modalities) != 0 && (len(request.Modalities) != 1 || request.Modalities[0] != "text")) {
-		apiError(w, http.StatusBadRequest, "only one plain text completion is supported")
+		apiError(w, http.StatusBadRequest, "only one completion with text output is supported")
 		return
 	}
-	content, err := chatContent(request.Messages)
+	if err := validateMessages(request.Messages); err != nil {
+		apiError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	tools, err := selectTools(request)
+	if err != nil {
+		apiError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	content, err := tools.prompt(request)
 	if err != nil {
 		apiError(w, http.StatusBadRequest, err.Error())
 		return
@@ -316,7 +346,7 @@ func complete(w http.ResponseWriter, r *http.Request, client *http.Client, upstr
 		return
 	}
 	id, created := "chatcmpl-"+uuid, time.Now().Unix()
-	if request.Stream {
+	if request.Stream && len(tools.names) == 0 {
 		streamCompletion(w, resp.Body, id, created)
 		return
 	}
@@ -332,9 +362,42 @@ func complete(w http.ResponseWriter, r *http.Request, client *http.Client, upstr
 		apiError(w, http.StatusBadGateway, "invalid or incomplete SUDA event stream")
 		return
 	}
+	text := answer.String()
+	var calls []toolCall
+	if len(tools.names) != 0 {
+		text, calls, err = tools.parse(text, uuid)
+		if err != nil {
+			apiError(w, http.StatusBadGateway, err.Error())
+			return
+		}
+	}
+	finish := "stop"
+	output := map[string]any{"role": "assistant", "content": text}
+	if len(calls) != 0 {
+		output["content"], output["tool_calls"] = nil, calls
+		finish = "tool_calls"
+	}
+	if request.Stream {
+		writeCompletionStream(w, id, created, func(emit func(any, any) error) (string, error) {
+			if len(calls) == 0 {
+				return finish, emit(map[string]string{"content": text}, nil)
+			}
+			for i, call := range calls {
+				chunk := struct {
+					Index int `json:"index"`
+					toolCall
+				}{i, call}
+				if err := emit(map[string]any{"tool_calls": []any{chunk}}, nil); err != nil {
+					return finish, err
+				}
+			}
+			return finish, nil
+		})
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"id": id, "created": created, "model": model, "object": "chat.completion",
-		"choices": []any{map[string]any{"index": 0, "message": message{Role: "assistant", Content: answer.String()}, "finish_reason": "stop"}},
+		"choices": []any{map[string]any{"index": 0, "message": output, "finish_reason": finish}},
 	})
 }
 
@@ -346,6 +409,14 @@ func rateLimitError(w http.ResponseWriter, upstream *http.Response) {
 }
 
 func streamCompletion(w http.ResponseWriter, body io.Reader, id string, created int64) {
+	writeCompletionStream(w, id, created, func(emit func(any, any) error) (string, error) {
+		return "stop", readEvents(body, func(text string) error {
+			return emit(map[string]string{"content": text}, nil)
+		})
+	})
+}
+
+func writeCompletionStream(w http.ResponseWriter, id string, created int64, produce func(func(any, any) error) (string, error)) {
 	controller := http.NewResponseController(w)
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
@@ -360,7 +431,7 @@ func streamCompletion(w http.ResponseWriter, body io.Reader, id string, created 
 		}
 		return controller.Flush()
 	}
-	chunk := func(delta map[string]string, finish any) error {
+	chunk := func(delta any, finish any) error {
 		return send(map[string]any{
 			"id": id, "created": created, "model": model, "object": "chat.completion.chunk",
 			"choices": []any{map[string]any{"index": 0, "delta": delta, "finish_reason": finish}},
@@ -369,13 +440,12 @@ func streamCompletion(w http.ResponseWriter, body io.Reader, id string, created 
 	if err := chunk(map[string]string{"role": "assistant"}, nil); err != nil {
 		return
 	}
-	if err := readEvents(body, func(text string) error {
-		return chunk(map[string]string{"content": text}, nil)
-	}); err != nil {
+	finish, err := produce(chunk)
+	if err != nil {
 		_ = send(map[string]any{"error": map[string]string{"message": "incomplete SUDA event stream", "type": "server_error"}})
 		return
 	}
-	if err := chunk(map[string]string{}, "stop"); err == nil {
+	if err := chunk(map[string]string{}, finish); err == nil {
 		_, _ = io.WriteString(w, "data: [DONE]\n\n")
 		_ = controller.Flush()
 	}
