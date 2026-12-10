@@ -1,23 +1,70 @@
 # 苏大 SD AI OpenAI 兼容代理
 
-将苏州大学 SD AI 的文本聊天模型 `model_id=10` 接入 OpenAI 兼容客户端。支持 `GET /v1/models` 和 `POST /v1/chat/completions`，包括流式与非流式文本响应。
+将苏州大学 SD AI 文本聊天里的 `deepseek-v4-flash`（`model_id=10`）接入支持 OpenAI 自定义服务的客户端。每位用户用自己的学号完成校方登录，并使用自己的苏大凭证。服务默认只监听本机。
 
-## 本地使用
+## 功能与模型
 
-需要 Go 1.20 或更新版本。在仓库根目录运行 `go run .`。服务监听本机的 8080 端口。
+| 接口 | 功能 |
+| --- | --- |
+| `GET /v1/models` | 列出 `deepseek-v4-flash`。列表由代理提供，校方在聊天请求时检查凭证。 |
+| `POST /v1/chat/completions` | 文本对话。使用 `stream: true` 返回 SSE，省略该字段时一次性返回文本。 |
 
-在苏大网页上用自己的学号完成校方登录。代理使用调用者自己的有效苏大 Bearer 凭证请求上游。代理不接收学号、密码或验证码，不保存或自动刷新凭证。请将凭证留在本机，切勿分享或提交到 Git。
+客户端提供的多轮文本历史会编码到一条上游输入中，每次请求生成新的 UUID。目前支持文本消息，文件、工具调用、原生会话续接和令牌用量统计尚未实现。
 
-在本地 OpenAI 兼容客户端填写以下设置：
+## 获取凭证
+
+1. 打开 [苏大 SD AI 文本对话](https://sdai.suda.edu.cn/chat?modelId=10)，用自己的学号在校方页面完成登录。
+2. 打开浏览器开发者工具的「网络」面板，发送一条测试消息。在 `POST /backend/api/chat/start` 的请求头里找到 `Authorization`。
+3. 在本机客户端的 API Key 栏填入 `Bearer ` 之后的值。凭证过期后，在校方网页重新登录并更新客户端配置。
+
+代理按请求转发凭证，不保存学号、密码、验证码或凭证，也不执行校方登录和凭证续期。请勿把凭证写入源码、提交到 Git，或粘贴到工单和聊天里。
+
+## 快速开始
+
+需要 Go 1.20 或更新版本。在仓库根目录运行：
+
+```sh
+go run .
+```
+
+在支持 OpenAI 自定义服务的客户端设置：
 
 | 设置 | 值 |
 | --- | --- |
 | Base URL | `http://127.0.0.1:8080/v1` |
-| API Key | 自己当前有效的苏大 Bearer 凭证，省略 `Bearer ` 前缀 |
+| API Key | 自己有效的苏大 Bearer 凭证，省略前缀 |
 | 模型 | `deepseek-v4-flash` |
 
-代理把多轮文本消息编码为一条上游输入，每次生成新的请求 UUID。已实现普通文本对话，文件、工具调用和原生会话续接尚未实现。模型列表由本地提供，凭证是否有效由上游聊天请求判定。
+### 用 curl 验证
 
-## 验证
+在 Bash 中输入凭证时不会回显。下面的命令将授权头从标准输入交给 curl。
 
-运行 `go test ./...`。测试用模拟上游核对了请求字段、凭证透传、流式和非流式响应。真实上游和登录流程尚未联调。
+```bash
+read -r -s -p '苏大 Bearer 凭证: ' suda_key
+printf '\n'
+printf 'Authorization: Bearer %s\n' "$suda_key" |
+  curl --no-buffer --header @- \
+    --header 'Content-Type: application/json' \
+    --data '{"model":"deepseek-v4-flash","messages":[{"role":"user","content":"你好"}],"stream":true}' \
+    http://127.0.0.1:8080/v1/chat/completions
+unset suda_key
+```
+
+成功时会看到包含 `choices[].delta.content` 的 SSE 数据块，最后一帧是 `data: [DONE]`。将 `stream` 改为 `false` 可验证普通 JSON 响应。
+
+## 测试与排错
+
+- `go test ./...` 验证请求字段、鉴权错误、流式和非流式转换。模拟上游使用脱敏样本。
+- HTTP 401 或 403 表示凭证缺失或校方拒绝访问。请检查凭证是否过期，以及客户端是否重复添加了 `Bearer` 前缀。
+- HTTP 429 表示上游限流。HTTP 502 表示上游无法连接、拒绝请求或响应不完整。
+- 已用无效测试凭证验证代理请求真实上游时返回 HTTP 401。持有效凭证的端到端聊天尚未验证。
+
+## 项目结构
+
+| 文件 | 内容 |
+| --- | --- |
+| `main.go` | HTTP 路由、上游请求及 SSE 转换 |
+| `main_test.go` | 使用模拟上游验证转发和协议转换 |
+| `go.mod` | Go 模块和最低版本 |
+
+README 结构参考 [fanzha-ai-proxy](https://github.com/Ghostdehole/fanzha-ai-proxy)。

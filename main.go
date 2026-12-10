@@ -213,7 +213,21 @@ func complete(w http.ResponseWriter, r *http.Request, client *http.Client, upstr
 		apiError(w, http.StatusBadGateway, "SUDA rejected the chat request")
 		return
 	}
-	if mediaType, _, _ := strings.Cut(resp.Header.Get("Content-Type"), ";"); strings.TrimSpace(mediaType) != "text/event-stream" {
+	mediaType, _, _ := strings.Cut(resp.Header.Get("Content-Type"), ";")
+	if strings.TrimSpace(mediaType) != "text/event-stream" {
+		var upstreamError struct {
+			Code int `json:"code"`
+		}
+		if json.NewDecoder(io.LimitReader(resp.Body, 64*1024)).Decode(&upstreamError) == nil {
+			switch upstreamError.Code {
+			case http.StatusUnauthorized, http.StatusForbidden:
+				apiError(w, upstreamError.Code, "SUDA rejected the credential")
+				return
+			case http.StatusTooManyRequests:
+				apiError(w, upstreamError.Code, "SUDA rate limit reached")
+				return
+			}
+		}
 		apiError(w, http.StatusBadGateway, "SUDA did not return an event stream")
 		return
 	}

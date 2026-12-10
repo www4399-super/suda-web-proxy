@@ -50,3 +50,21 @@ func TestMissingCredential(t *testing.T) {
 		t.Fatalf("got %d", w.Code)
 	}
 }
+
+func TestUpstreamUnauthorizedInHTTP200(t *testing.T) {
+	client := &http.Client{Transport: testTransport(func(_ *http.Request) (*http.Response, error) {
+		return &http.Response{
+			StatusCode: 200,
+			Header:     http.Header{"Content-Type": {"application/json"}},
+			Body:       io.NopCloser(strings.NewReader(`{"code":401,"message":"Unauthorized","data":{},"standard_message":"Unauthorized"}`)),
+		}, nil
+	})}
+	input := `{"model":"deepseek-v4-flash","messages":[{"role":"user","content":"你好"}]}`
+	req := httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(input))
+	req.Header.Set("Authorization", "Bearer invalid-test-credential")
+	w := httptest.NewRecorder()
+	newHandler(client, endpoint).ServeHTTP(w, req)
+	if w.Code != http.StatusUnauthorized || !strings.Contains(w.Body.String(), "authentication_error") {
+		t.Fatalf("got %d %s", w.Code, w.Body.String())
+	}
+}
