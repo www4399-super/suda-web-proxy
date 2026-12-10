@@ -1,0 +1,28 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "provider": {
+    "suda": {
+      "name": "SD AI",
+      "npm": "@ai-sdk/openai-compatible",
+      "env": ["SUDA_API_KEY"],
+      "options": {"baseURL": "http://127.0.0.1:8081/v1"},
+      "models": {
+        "deepseek-v4-flash": {"name": "DeepSeek V4 Flash", "tool_call": false}
+      }
+    }
+  },
+  "model": "suda/deepseek-v4-flash",
+  "small_model": "suda/deepseek-v4-flash",
+  "share": "disabled",
+  "autoupdate": false,
+  "agent": {
+    "suda-chat": {
+      "mode": "primary",
+      "prompt": "You are a text-only assistant.",
+      "model": "suda/deepseek-v4-flash",
+      "permission": {"*": "deny"}
+    },
+    "title": {"disable": true},
+    "summary": {"disable": true}
+  }
+}

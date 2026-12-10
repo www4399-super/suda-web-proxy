@@ -54,6 +54,26 @@ unset suda_key
 
 成功时会看到包含 `choices[].delta.content` 的 SSE 数据块，最后一帧是 `data: [DONE]`。将 `stream` 改为 `false` 可验证普通 JSON 响应。
 
+## 接入 OpenCode
+
+已用 OpenCode 1.18.29 验证真实上游的流式文本回复和同一会话内的续聊。[示例配置](opencode.example.json)按 OpenCode 1.x 格式设置自定义模型和专用文本代理 `suda-chat`。该代理禁用工具调用，适用于文本问答。
+
+在仓库目录启动代理：
+
+```bash
+go run . -port 8081
+```
+
+另开一个 Bash 终端，进入仓库目录后运行：
+
+```bash
+read -rs -p '苏大 Bearer 凭证（省略前缀）: ' suda_key
+printf '\n'
+OPENCODE_CONFIG="$PWD/opencode.example.json" SUDA_API_KEY="$suda_key" \
+  opencode run --pure --agent suda-chat -m suda/deepseek-v4-flash '请只回复：接入成功'
+unset suda_key
+```
+
 ## 测试与排错
 
 - `go test ./...` 默认运行离线测试，覆盖请求字段、鉴权、限流、流式和非流式转换，以及流意外中断。
