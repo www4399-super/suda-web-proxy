@@ -47,10 +47,16 @@ func readEvents(reader io.Reader, emit func(string) error) error {
 					return nil
 				}
 			case "error":
+				if isSUDAContentLimit(payload) {
+					return errSUDAContentLimit
+				}
 				return fmt.Errorf("upstream reported an error")
 			case "", "message":
 				if payload == "" {
 					break
+				}
+				if !strings.Contains(payload, `"choices"`) && isSUDAContentLimit(payload) {
+					return errSUDAContentLimit
 				}
 				var chunk struct {
 					Choices []struct {
@@ -65,6 +71,10 @@ func readEvents(reader io.Reader, emit func(string) error) error {
 				}
 				for _, choice := range chunk.Choices {
 					delta := choice.Delta
+					diagnostic := strings.TrimSpace(delta.Content)
+					if strings.HasPrefix(diagnostic, "(1406,") && isSUDAContentLimit(diagnostic) {
+						return errSUDAContentLimit
+					}
 					if delta.Content != "" && (delta.Type == "" || delta.Type == "text") {
 						answerBytes += len(delta.Content)
 						if answerBytes > maxAnswerBytes {
@@ -147,11 +157,15 @@ func (u upstreamAPI) chat(ctx context.Context, token, content, uuid string) (io.
 	}
 	defer resp.Body.Close()
 	code := resp.StatusCode
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
+	if isSUDAContentLimit(string(raw)) {
+		return nil, contentLimitProblem()
+	}
 	if code == http.StatusOK {
 		var envelope struct {
 			Code int `json:"code"`
 		}
-		if json.NewDecoder(io.LimitReader(resp.Body, 64*1024)).Decode(&envelope) == nil {
+		if json.Unmarshal(raw, &envelope) == nil {
 			code = envelope.Code
 		}
 	}
@@ -198,7 +212,23 @@ func (u upstreamAPI) account(ctx context.Context, token string) (string, *apiPro
 	return identity, nil
 }
 
+var errSUDAContentLimit = errors.New("SUDA content length limit")
+
+func isSUDAContentLimit(message string) bool {
+	lower := strings.ToLower(message)
+	return strings.Contains(lower, "1406") &&
+		(strings.Contains(lower, "data too long for column 'content'") || strings.Contains(lower, `data too long for column "content"`))
+}
+
+func contentLimitProblem() *apiProblem {
+	return &apiProblem{status: http.StatusBadRequest, code: "context_length_exceeded",
+		message: "SUDA chat content exceeds the upstream storage limit. Start a new turn with a shorter prompt, smaller tool output, or a shorter requested reply."}
+}
+
 func upstreamFailure(err error, message string) *apiProblem {
+	if errors.Is(err, errSUDAContentLimit) {
+		return contentLimitProblem()
+	}
 	if errors.Is(err, context.DeadlineExceeded) {
 		return problemAt(http.StatusGatewayTimeout, "SUDA request timed out")
 	}

@@ -97,27 +97,30 @@ func validateMessages(messages []message) error {
 	return nil
 }
 
-func prepareCompletion(request completionRequest) (toolSelection, string, *apiProblem) {
+func prepareCompletion(request completionRequest) (toolSelection, preparedPrompt, *apiProblem) {
 	if request.Model != model {
-		return toolSelection{}, "", &apiProblem{status: 404, code: "model_not_found", message: "unsupported model"}
+		return toolSelection{}, preparedPrompt{}, &apiProblem{status: 404, code: "model_not_found", message: "unsupported model"}
 	}
 	if request.N < 0 || request.N > 1 || len(request.Functions) != 0 ||
 		(request.ResponseFormat.Type != "" && request.ResponseFormat.Type != "text") ||
 		(len(request.Modalities) != 0 && (len(request.Modalities) != 1 || request.Modalities[0] != "text")) {
-		return toolSelection{}, "", problemAt(400, "only one completion with text output is supported")
+		return toolSelection{}, preparedPrompt{}, problemAt(400, "only one completion with text output is supported")
 	}
 	if err := validateMessages(request.Messages); err != nil {
-		return toolSelection{}, "", problemAt(400, err.Error())
+		return toolSelection{}, preparedPrompt{}, problemAt(400, err.Error())
 	}
 	tools, err := selectTools(request)
 	if err != nil {
-		return tools, "", problemAt(400, err.Error())
+		return tools, preparedPrompt{}, problemAt(400, err.Error())
 	}
-	content, err := tools.prompt(request)
+	prompt, err := fitPrompt(request, tools)
+	if errors.Is(err, errSUDAContentLimit) {
+		return tools, prompt, contentLimitProblem()
+	}
 	if err != nil {
-		return tools, "", problemAt(400, err.Error())
+		return tools, preparedPrompt{}, problemAt(400, err.Error())
 	}
-	return tools, content, nil
+	return tools, prompt, nil
 }
 
 func collectCompletion(body io.Reader, tools toolSelection, uuid string) (string, []toolCall, *apiProblem) {

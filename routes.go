@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync/atomic"
 )
 
 const model = "deepseek-v4-flash"
@@ -94,9 +95,10 @@ type credential struct {
 }
 
 type gateway struct {
-	upstream  upstreamAPI
-	manager   *managedAuth
-	responses *responseStore
+	upstream    upstreamAPI
+	manager     *managedAuth
+	responses   *responseStore
+	contextSize atomic.Pointer[contextSize]
 }
 
 func newHandler(client *http.Client, upstream string) *gateway {

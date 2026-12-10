@@ -211,7 +211,7 @@ func responseFunction(id, status, arguments string, call toolCall) map[string]an
 
 func (g *gateway) respond(w http.ResponseWriter, r *http.Request, cred credential) {
 	var input responseRequest
-	if p := decodeRequest(w, r, 1024*1024, &input); p != nil {
+	if p := decodeRequest(w, r, maxClientRequestSize, &input); p != nil {
 		p.write(w)
 		return
 	}
@@ -221,6 +221,7 @@ func (g *gateway) respond(w http.ResponseWriter, r *http.Request, cred credentia
 		return
 	}
 	tools, prompt, p := prepareCompletion(request)
+	g.reportContext(w, prompt)
 	if p != nil {
 		p.write(w)
 		return
@@ -230,7 +231,7 @@ func (g *gateway) respond(w http.ResponseWriter, r *http.Request, cred credentia
 		problemAt(500, "could not generate request ID").write(w)
 		return
 	}
-	body, p := g.upstream.openChat(r.Context(), cred, prompt, uuid)
+	body, p := g.upstream.openChat(r.Context(), cred, prompt.content, uuid)
 	if p != nil {
 		p.write(w)
 		return
@@ -352,7 +353,11 @@ func streamResponse(w http.ResponseWriter, body io.Reader, uuid string, result r
 	}); err != nil {
 		p := upstreamFailure(err, "invalid or incomplete SUDA event stream")
 		result.Status = "failed"
-		result.Error = map[string]string{"code": "server_error", "message": p.message}
+		code := p.code
+		if code == "" {
+			code = "server_error"
+		}
+		result.Error = map[string]string{"code": code, "message": p.message}
 		events.send("response.failed", map[string]any{"response": result})
 		return
 	}

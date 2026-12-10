@@ -50,6 +50,7 @@ func (t desktopTheme) Color(name fyne.ThemeColorName, variant fyne.ThemeVariant)
 
 type desktopService struct {
 	server  *http.Server
+	gateway *gateway
 	address string
 	errors  chan error
 }
@@ -63,7 +64,7 @@ func startDesktopService(manager *managedAuth, port int) (*desktopService, error
 	handler := newHandler(upstreamClient(desktopTimeout), endpoint)
 	handler.manager = manager
 	actual := listener.Addr().String()
-	service := &desktopService{server: localServer(actual, handler, desktopTimeout), address: "http://" + actual, errors: make(chan error, 1)}
+	service := &desktopService{server: localServer(actual, handler, desktopTimeout), gateway: handler, address: "http://" + actual, errors: make(chan error, 1)}
 	go func() {
 		if err := service.server.Serve(listener); !errors.Is(err, http.ErrServerClosed) {
 			service.errors <- err
@@ -94,6 +95,7 @@ type desktopPanel struct {
 	status      *widget.Label
 	credential  *widget.Label
 	address     *widget.Label
+	context     *widget.Label
 	notice      *widget.Label
 	start       *widget.Button
 	stop        *widget.Button
@@ -112,6 +114,7 @@ func newDesktopPanel(application fyne.App, window fyne.Window, manager *managedA
 	p.status.TextStyle.Bold = true
 	p.credential = widget.NewLabel("")
 	p.address = widget.NewLabel("")
+	p.context = widget.NewLabel("Last request context: -")
 	p.notice = widget.NewLabel("")
 	p.notice.Wrapping = fyne.TextWrapWord
 	p.start = widget.NewButton("启动", p.startService)
@@ -186,6 +189,17 @@ func (p *desktopPanel) refresh() {
 		p.authorize.Enable()
 		p.copyAddress.Enable()
 	}
+	context := "Last request context: -"
+	if p.service != nil {
+		if sizes := p.service.gateway.contextSize.Load(); sizes != nil {
+			if sizes.sent == 0 {
+				context = fmt.Sprintf("Last request context: %.1f KiB (blocked, budget %d KiB)", float64(sizes.original)/1024, sudaContentBudget/1024)
+			} else {
+				context = fmt.Sprintf("Last request context: %.1f -> %.1f KiB (budget %d KiB)", float64(sizes.original)/1024, float64(sizes.sent)/1024, sudaContentBudget/1024)
+			}
+		}
+	}
+	p.context.SetText(context)
 	if p.manager.current() == "" {
 		p.credential.SetText("苏大凭证未导入")
 	} else {
@@ -215,6 +229,7 @@ func (p *desktopPanel) content() fyne.CanvasObject {
 		container.NewBorder(nil, nil, widget.NewLabel("Base URL"), p.copyAddress, p.address),
 		container.NewBorder(nil, nil, widget.NewLabel("模型"), widget.NewButton("复制模型", func() { p.copy(model, "已复制模型名") }), widget.NewLabel(model)),
 		widget.NewButton("复制 Agent API Key", func() { p.copy(p.agentKey, "已复制 Agent API Key") }),
+		p.context,
 	))
 	authorization := widget.NewCard("苏大授权", "", container.NewVBox(
 		p.credential,

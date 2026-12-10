@@ -42,7 +42,7 @@ func writeCompletionStream(w http.ResponseWriter, id string, created int64, prod
 	}
 	finish, err := produce(chunk)
 	if err != nil {
-		_ = send(map[string]any{"error": map[string]string{"message": "incomplete SUDA event stream", "type": "server_error"}})
+		_ = send(map[string]any{"error": upstreamFailure(err, "incomplete SUDA event stream").body()})
 		return
 	}
 	if err := chunk(map[string]string{}, finish); err == nil {
@@ -53,11 +53,12 @@ func writeCompletionStream(w http.ResponseWriter, id string, created int64, prod
 
 func (g *gateway) complete(w http.ResponseWriter, r *http.Request, cred credential) {
 	var request completionRequest
-	if problem := decodeRequest(w, r, 1024*1024, &request); problem != nil {
+	if problem := decodeRequest(w, r, maxClientRequestSize, &request); problem != nil {
 		problem.write(w)
 		return
 	}
-	tools, content, problem := prepareCompletion(request)
+	tools, prompt, problem := prepareCompletion(request)
+	g.reportContext(w, prompt)
 	if problem != nil {
 		problem.write(w)
 		return
@@ -67,7 +68,7 @@ func (g *gateway) complete(w http.ResponseWriter, r *http.Request, cred credenti
 		problemAt(500, "could not generate request ID").write(w)
 		return
 	}
-	body, problem := g.upstream.openChat(r.Context(), cred, content, uuid)
+	body, problem := g.upstream.openChat(r.Context(), cred, prompt.content, uuid)
 	if problem != nil {
 		problem.write(w)
 		return
