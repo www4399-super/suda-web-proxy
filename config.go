@@ -6,6 +6,8 @@ import (
 	"fmt"
 )
 
+var releaseVersion = "dev"
+
 func newUUID() (string, error) {
 	var b [16]byte
 	if _, err := rand.Read(b[:]); err != nil {

@@ -2,9 +2,26 @@
 
 将苏州大学 SD AI 的 `deepseek-v4-flash`（网页模型 ID 10）接入兼容 OpenAI 的 Agent 和 SDK。支持 Chat Completions 和 Responses 的文本、流式输出、多轮对话与函数工具调用。代理监听本机，校方登录在苏大网页完成。
 
-## 快速开始
+## 下载和启动桌面端
 
-需要 Go 1.20 或更新版本。从仓库根目录启动：
+从 [v1.0.0 Release](https://github.com/www4399-super/suda-web-proxy/releases/tag/v1.0.0) 下载并解压对应的桌面包。仓库和 Release 为私有，需要登录有访问权限的 GitHub 账号。
+
+| 系统 | 桌面包 | 独立命令行反代 |
+| --- | --- | --- |
+| Windows x64 | [桌面版 ZIP](https://github.com/www4399-super/suda-web-proxy/releases/download/v1.0.0/suda-desktop-v1.0.0-windows-amd64.zip) | [命令行版 ZIP](https://github.com/www4399-super/suda-web-proxy/releases/download/v1.0.0/suda-proxy-v1.0.0-windows-amd64.zip) |
+| macOS Apple 芯片 | [桌面版 ZIP](https://github.com/www4399-super/suda-web-proxy/releases/download/v1.0.0/suda-desktop-v1.0.0-darwin-arm64.zip) | [命令行版 ZIP](https://github.com/www4399-super/suda-web-proxy/releases/download/v1.0.0/suda-proxy-v1.0.0-darwin-arm64.zip) |
+| macOS Intel | [桌面版 ZIP](https://github.com/www4399-super/suda-web-proxy/releases/download/v1.0.0/suda-desktop-v1.0.0-darwin-amd64.zip) | [命令行版 ZIP](https://github.com/www4399-super/suda-web-proxy/releases/download/v1.0.0/suda-proxy-v1.0.0-darwin-amd64.zip) |
+| Linux x64 | [桌面版 tar.gz](https://github.com/www4399-super/suda-web-proxy/releases/download/v1.0.0/suda-desktop-v1.0.0-linux-amd64.tar.gz) | [命令行版 tar.gz](https://github.com/www4399-super/suda-web-proxy/releases/download/v1.0.0/suda-proxy-v1.0.0-linux-amd64.tar.gz) |
+
+打开解压后的 Windows `suda-desktop.exe`、macOS `SUDA SD AI Proxy.app` 或 Linux `suda-desktop`。应用会尝试启动本机反代。首次启动若 8080 被占用，应用会尝试 8081。也可在窗口中改端口后启动。窗口可复制 Base URL、模型名、Agent API Key 和管理密钥，也可打开本机授权页。
+
+桌面端直接运行 Go 反代，Agent 连接的是窗口中显示的本机地址。首次导入苏大凭证可使用下面的浏览器扩展，也可在授权页手动导入。
+
+## 命令行启动
+
+可以直接解压 Release 的独立程序，在它所在的目录执行 `./suda-proxy -managed-state .suda/auth.json`。Windows PowerShell 使用 `.\suda-proxy.exe -managed-state .suda/auth.json`。从源码运行时，需要满足 `go.mod` 声明的 Go 版本：
+
+
 
 ```bash
 go run . -managed-state .suda/auth.json
@@ -28,7 +45,7 @@ go run . -managed-state .suda/auth.json -show-keys
 | 模型 | `deepseek-v4-flash` |
 | 协议 | Chat Completions 或 Responses |
 
-成员凭证和本机密钥都保存在权限为 `0600` 的本机状态文件中。每个托管状态文件绑定一个苏大账号，一个运行实例使用一个状态文件。需要另一个账号时，用单独的 `-managed-state` 路径和端口。默认端口为 8080，可使用 `-port 8081`，并同步调整客户端地址。上游请求超时可用 `-upstream-timeout 90s` 调整。
+苏大凭证和本机密钥都保存在本机状态文件中。Linux 和 macOS 使用 `0600` 权限，Windows 桌面版使用当前用户的本地应用数据目录。每个托管状态文件绑定一个苏大账号，一个运行实例使用一个状态文件。需要另一个账号时，用单独的 `-managed-state` 路径和端口。默认端口为 8080，可使用 `-port 8081`，并同步调整客户端地址。上游请求超时可用 `-upstream-timeout 90s` 调整。
 
 使用 `go run .` 可以沿用 Bearer 透传模式，API Key 直接填写调用者自己的苏大凭证。各调用者的 Responses 历史按请求密钥隔离。
 
@@ -36,7 +53,16 @@ go run . -managed-state .suda/auth.json -show-keys
 
 托管模式下，收到 `401` 和 `suda_reauth_required` 时，回到本机授权页重新授权并导入新凭证，Agent 继续使用原 API Key。浏览器还有苏大有效登录会话时，校方页面可能直接回跳。是否需要重新输入学号由苏大登录状态决定。
 
-Chrome 或 Edge 用户可在扩展管理页启用开发者模式，选择「加载已解压的扩展程序」，加载 [browser-extension](browser-extension)。在扩展中填入本机代理地址和 **Management Key**，配对后点「重新授权」。成功回跳会尝试自动更新本机凭证；若校方回跳格式变化，可用本机页面手动导入。
+### 安装 Chrome 或 Edge 扩展
+
+1. 下载并解压 [浏览器扩展 ZIP](https://github.com/www4399-super/suda-web-proxy/releases/download/v1.0.0/suda-browser-extension-v1.0.0.zip)。
+2. 在 Chrome 打开 `chrome://extensions`，或在 Edge 打开 `edge://extensions`。开启「开发者模式」，选择「加载已解压的扩展程序」，选中解压后**直接包含 `manifest.json`** 的文件夹。
+3. 打开扩展，填入本机代理地址，例如 `http://127.0.0.1:8080`，地址末尾不用加 `/v1`。从桌面端「复制管理密钥」，或使用命令行输出的 **Management Key**。粘贴到扩展后点击「配对」。
+4. 需要换发凭证时点击「重新授权」。校方回跳后，扩展会自动导入新凭证。扩展显示更新成功后，Agent 仍可使用原 Key。
+
+### 真实续期验证
+
+在独立 Chromium 中完成首次苏大登录后，点击扩展「重新授权」。校方直接回跳，未再次要求输入学号。扩展自动导入换发凭证，代理确认仍为同一苏大账号。使用续期前同一把本地 API Key 发起 Chat Completions，收到了真实模型回复。该次真实浏览器验证使用 Chromium，未单独在 Chrome 或 Edge 重跑。
 
 更换凭证前，代理通过苏大的账号信息接口验证凭证并校对已绑定账号。更换失败时保留原凭证。如果某个聊天请求遭遇 401，同时另一个请求已完成凭证更新，代理在发送任何聊天内容前最多重试一次。代理新增的本机请求使用授权头或 POST 请求体传递凭证。
 
@@ -72,6 +98,10 @@ unset suda_key
 ```
 
 Chat Completions 流式响应以 `data: [DONE]` 结束。Responses 则使用 `response.output_text.delta`、`response.completed` 等带类型的事件。
+
+### 通用 Agent
+
+在 Agent 的自定义模型设置中选择 **OpenAI 兼容**，Base URL 填桌面端显示的 `http://127.0.0.1:8080/v1`，API Key 填桌面端复制的 **Agent API Key**，模型填 `deepseek-v4-flash`。若客户端要求指定 API 类型，优先选 Chat Completions，也可选 Responses。管理密钥只用于凭证导入和扩展配对。
 
 ### OpenAI Python SDK
 
@@ -123,11 +153,12 @@ unset suda_key
 
 | 模块 | 职责 |
 | --- | --- |
-| `main.go`、`config.go`、`routes.go` | 启动、配置和 HTTP 路由 |
+| `main.go`、`config.go`、`routes.go` | CLI 启动、配置和 HTTP 路由 |
+| `main_desktop.go`、`desktop-assets/` | Go／Fyne 桌面端和界面字体 |
 | `auth.go`、`templates/`、`browser-extension/` | 本机授权、凭证替换和浏览器回跳 |
 | `upstream.go` | 校方账号验证、聊天请求和 SSE 读取 |
 | `adapter.go`、`tools.go` | 对话输入、工具选择和结构化工具调用 |
 | `chat.go`、`responses.go`、`response_store.go` | 两套 API 的响应序列化、SSE 和短期历史 |
-| `*_test.go`、`.github/workflows/` | 回归测试与 GitHub CI |
+| `*_test.go`、`.github/workflows/`、`scripts/` | 回归测试、GitHub CI 和发布打包 |
 
 项目结构参考 [fanzha-ai-proxy](https://github.com/Ghostdehole/fanzha-ai-proxy) 与 [USTChat Cli](https://github.com/USTC-XeF2/ustchat)，工具协议适配参考 [llama.cpp 通用工具调用](https://github.com/ggml-org/llama.cpp/blob/master/docs/function-calling.md)。

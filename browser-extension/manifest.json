@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "苏大 SD AI 反代授权",
   "description": "将已授权的苏大 SD AI 凭证交给本机代理。",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "permissions": ["storage"],
   "host_permissions": ["http://127.0.0.1/*"],
   "action": {"default_popup": "popup.html"},

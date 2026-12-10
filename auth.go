@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 )
@@ -64,7 +65,7 @@ func openManagedAuth(path string) (*managedAuth, error) {
 	case err != nil:
 		return nil, err
 	}
-	if !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 || info.Size() > 16*1024 {
+	if !info.Mode().IsRegular() || (runtime.GOOS != "windows" && info.Mode().Perm()&0077 != 0) || info.Size() > 16*1024 {
 		return nil, errors.New("managed state must be a private regular file, mode 0600")
 	}
 	data, err := os.ReadFile(path)

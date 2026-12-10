@@ -4,3 +4,7 @@
 /suda-web-proxy
 *.test
 *.local.json
+/dist/
+/suda-desktop
+/suda-desktop.exe
+__pycache__/
